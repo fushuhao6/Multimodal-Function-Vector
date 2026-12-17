@@ -5,7 +5,7 @@ import argparse
 import numpy as np
 from tqdm import tqdm
 import matplotlib.pyplot as plt
-from utils.utils import set_seed, get_answer_id, find_layer_id
+from utils.utils import set_seed, get_answer_id, find_layer_id, get_result_root
 from utils.model_utils import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector, inference_model
 from utils.intervention_utils import add_function_vector
@@ -119,6 +119,7 @@ if __name__ == '__main__':
     parser.add_argument('--start_layer', type=int, default=0, help="Which layer to start injecting function vectors")
     parser.add_argument('--submodel', type=str, default='language_model', help="Use either language_model or vision_model")
     parser.add_argument('--dataset', type=str, default='synthetic', help="Use either synthetic dataset or real image dataset")
+    parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_eval', help="data root for the dataset")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
 
@@ -131,7 +132,7 @@ if __name__ == '__main__':
 
     model, tokenizer, model_config, image_processor, processor = load_model_and_tokenizer(model, device='cuda:0')
 
-    result_root = f'results/{model_name}/{args.dataset}'
+    result_root = get_result_root(model_name, args.dataset, args.relation_type)
     matched_list_file = f'{result_root}/{model_name}_context_{args.num_context}_matched_list.pkl'
     activation_save_path = f'{result_root}/activations/{model_name}_{args.submodel}_{args.num_context}context_task_conditioned_activations.pkl'
     indirect_effect_file = activation_save_path.replace('_task_conditioned_activations', '_indirect_effect')
@@ -140,7 +141,8 @@ if __name__ == '__main__':
         args.dataset,
         data_root=args.data_root,
         num_context=0 if args.dataset == 'synthetic' else args.num_context,
-        json_file=os.path.join(args.data_root, 'gqa_filtered_spatial_train.json'),
+        split='train',
+        relation_type=args.relation_type,
         model_config=model_config,
         seed=args.seed,
         output_zero_shot=True,

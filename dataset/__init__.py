@@ -59,6 +59,9 @@ def build_relation_dataset(
     if k in {"gqa", "gqa_large"}:
         # pull + normalize known args with defaults
         json_file = kwargs.pop("json_file", None)
+        split = str(kwargs.pop("split", "train"))
+        relation_type = str(kwargs.pop("relation_type", "spatial"))
+        img_dir = kwargs.pop("img_dir", None)
         image_ext = str(kwargs.pop("image_ext", ".jpg"))
         seed = int(kwargs.pop("seed", 1234))
         use_shuffled = bool(kwargs.pop("use_shuffled", False))
@@ -77,6 +80,9 @@ def build_relation_dataset(
             "use_shuffled",
             "output_zero_shot",
             "tasks_per_relation",
+            "split",
+            "relation_type",
+            "img_dir",
         ):
             extra.pop(dup, None)
 
@@ -90,6 +96,9 @@ def build_relation_dataset(
             use_shuffled=use_shuffled,
             tasks_per_relation=tasks_per_relation,
             output_zero_shot=output_zero_shot,
+            split=split,
+            relation_type=relation_type,
+            img_dir=img_dir,
             **extra,
         )
 

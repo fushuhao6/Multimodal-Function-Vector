@@ -219,9 +219,35 @@ class ICLRelationDataset(Dataset):
             use_shuffled: bool = False,
             tasks_per_relation: int = 200,
             output_zero_shot: bool = False,
+            split: str = "train",
+            relation_type: str = "spatial",
+            img_dir: Optional[PathLike] = None,
     ):
-        self.img_dir = Path(os.path.join(data_root, 'images'))
-        self.ann_json = Path(os.path.join(data_root, 'gqa_filtered_spatial_train.json')) if json_file is None else json_file
+        # Layout (data_root = data/gqa):
+        #   <data_root>/images/<image_id>.jpg                   (shared by all relation types)
+        #   <data_root>/<relation_type>/gqa_filtered_<relation_type>_<split>.json
+        data_root = Path(data_root)
+        self.relation_type = str(relation_type)
+        self.split = str(split)
+
+        self.img_dir = Path(img_dir) if img_dir is not None else data_root / 'images'
+        if not self.img_dir.is_dir():
+            raise FileNotFoundError(
+                f"GQA image folder not found: {self.img_dir}. Extract the GQA images there."
+            )
+
+        if json_file is not None:
+            self.ann_json = Path(json_file)
+        else:
+            self.ann_json = (data_root / self.relation_type
+                             / f'gqa_filtered_{self.relation_type}_{self.split}.json')
+        if not self.ann_json.is_file():
+            available = sorted(p.name for p in data_root.iterdir()
+                               if p.is_dir() and p.name != 'images') if data_root.is_dir() else []
+            raise FileNotFoundError(
+                f"GQA annotation file not found: {self.ann_json}. "
+                f"Relation types available under {data_root}: {available}"
+            )
         self.model_config = model_config
         self.image_ext = image_ext
         self.num_context = int(num_context)

@@ -50,6 +50,7 @@ if __name__ == '__main__':
     parser.add_argument('--seed', type=int, default=1234, help="Seed for the experiment")
     parser.add_argument('--model', type=str, default='flamingo', help="Which model to use")
     parser.add_argument('--dataset', type=str, default='synthetic', help="Use either synthetic dataset or real image dataset")
+    parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_eval', help="data root for the dataset")
     parser.add_argument('--diagonal', action='store_true', default=False, help="diagonal dataset")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
@@ -68,7 +69,8 @@ if __name__ == '__main__':
     dataset = build_relation_dataset(
         args.dataset,
         data_root=args.data_root,
-        json_file=os.path.join(args.data_root, 'gqa_filtered_spatial_test.json'),
+        split='test',
+        relation_type=args.relation_type,
         num_context=args.num_context,
         model_config=model_config,
         seed=args.seed,

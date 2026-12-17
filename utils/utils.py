@@ -11,6 +11,19 @@ import torch
 from PIL import Image
 
 
+def get_result_root(model_name: str, dataset: str, relation_type: str = None) -> str:
+    """
+    Folder where results for a model/dataset are stored.
+
+    GQA results are kept per relation type (results/<model>/gqa/<relation_type>),
+    so spatial and agentic runs do not overwrite each other's cached activations.
+    """
+    root = f'results/{model_name}/{dataset}'
+    if dataset.startswith('gqa') and relation_type:
+        root = f'{root}/{relation_type}'
+    return root
+
+
 def set_seed(seed: int) -> None:
     """
     Sets the seed to make everything deterministic, for reproducibility of experiments

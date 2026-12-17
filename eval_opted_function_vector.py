@@ -5,7 +5,7 @@ import argparse
 import pandas as pd
 from tqdm import tqdm
 import matplotlib.pyplot as plt
-from utils.utils import set_seed
+from utils.utils import set_seed, get_result_root
 from utils.model_utils import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector
 from utils.opt_util import FunctionVectorModel, eval_zero_shot_fv
@@ -30,6 +30,7 @@ if __name__ == '__main__':
     parser.add_argument('--relation', type=str, default='above', help="Which relation")
     parser.add_argument('--submodel', type=str, default='language_model', help="Use either language_model or vision_model")
     parser.add_argument('--dataset', type=str, default='synthetic', help="Use either synthetic dataset or real image dataset")
+    parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_test', help="testing data root for the dataset")
     parser.add_argument('--fv_path', type=str, default=None, help="path to the finetuned function vector. If not provided it will read from the default location.")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
@@ -44,7 +45,7 @@ if __name__ == '__main__':
     model = args.model
     model_name = os.path.basename(model)
     dataset = 'synthetic' if 'synthetic' in args.dataset else args.dataset        # workaround for synthetic novel
-    result_root = f'results/{model_name}/{dataset}'
+    result_root = get_result_root(model_name, dataset, args.relation_type)
     activation_save_path = f'{result_root}/activations/{model_name}_{args.submodel}_{args.num_context}context_task_conditioned_activations.pkl'
     indirect_effect_file = activation_save_path.replace('_task_conditioned_activations', '_indirect_effect')
     fv_save_root = f'{result_root}/finetuned_function_vectors'
@@ -60,7 +61,8 @@ if __name__ == '__main__':
     test_dataset_with_context = build_relation_dataset(
         args.dataset,
         data_root=args.data_root,
-        json_file=os.path.join(args.data_root, 'gqa_filtered_spatial_test.json'),
+        split='test',
+        relation_type=args.relation_type,
         num_context=args.num_context,
         model_config=model_config,
         seed=args.seed,
@@ -71,7 +73,8 @@ if __name__ == '__main__':
     test_dataset = build_relation_dataset(
         args.dataset,
         data_root=args.data_root,
-        json_file=os.path.join(args.data_root, 'gqa_filtered_spatial_test.json'),
+        split='test',
+        relation_type=args.relation_type,
         num_context=args.num_test_context,
         model_config=model_config,
         seed=args.seed,

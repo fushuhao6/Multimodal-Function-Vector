@@ -71,40 +71,49 @@ python dataset/generate_synthetic_images.py
 
 We use a filtered subset of the [GQA dataset](https://cs.stanford.edu/people/dorarad/gqa/) focused on visual relational structure.
 
-#### Step 1: Download GQA
+We provide two filtered relation sets, each already split into train and test JSON files:
 
-Download the following from the official GQA release:
+| `--relation_type` | Relations | Images (train / test) | Annotations |
+|-------------------|-----------|-----------------------|-------------|
+| `spatial` | `above`, `below`, `behind`, `in front of`, `to the left of`, `to the right of`, `next to` | 2,113 / 2,113 | `data/gqa/spatial` |
+| `agentic` | `wearing`, `holding`, `sitting on`, `riding`, `standing on`, `standing in`, `carrying` | 826 / 826 | `data/gqa/agentic` |
 
-* GQA images (`images.zip` or full image directory)
+#### Step 1: Download the GQA images
 
-For agentic and spatial relations, the data is already split into test and train json files.
-
-After extraction, organize the dataset as (example from agentic relations):
+The annotation files are included in this repository; only the images need to be downloaded. Get `images.zip` from the official GQA release and extract it to `data/gqa/images`. Both relation types share this single image folder:
 
 ```
 data/
 └── gqa/
+    ├── images/
+    │   ├── <image_id>.jpg
+    │   └── ...
+    ├── spatial/
+    │   ├── gqa_filtered_spatial_train.json
+    │   └── gqa_filtered_spatial_test.json
     └── agentic/
-        ├── gqa_filtered_agentic_test.json
         ├── gqa_filtered_agentic_train.json
-        └── images/
-            ├── <image_id>.jpg
-            ├── <image_id>.jpg
-            └── ...
+        └── gqa_filtered_agentic_test.json
 ```
 
 #### Step 2: Using the dataset in experiments
 
-The resulting JSON files are compatible with:
+Pass `--dataset gqa`, point `--data_root` (or `--train_root` / `--test_root`) at `data/gqa`, and choose the relation set with `--relation_type spatial` (default) or `--relation_type agentic`. Each script picks the train or test JSON for that relation type automatically, and images are loaded from `data/gqa/images/`.
 
-* `GQADataset` (object/relation supervision)
-* `ICLRelationDataset` (in-context learning experiments)
-
-Images are loaded from:
-
+```bash
+python test_in_context_learning.py \
+  -n 4 \
+  --model Qwen3-VL-4B-Instruct \
+  --dataset gqa \
+  --data_root data/gqa \
+  --relation_type spatial   # or: agentic
 ```
-data/gqa/raw/images/
-```
+
+The same flags apply to every script in [Section 4](#4-running-the-pipeline); for fine-tuning, set both `--train_root` and `--test_root` to `data/gqa`.
+
+GQA results are stored per relation type, in `results/<MODEL_NAME>/gqa/<relation_type>/`, so spatial and agentic runs do not overwrite each other.
+
+---
 
 ## 3. Adding a New Model
 
@@ -153,6 +162,8 @@ python compute_indirect_effect.py \
 ```bash
 python plot_heatmap.py --model flamingo --dataset synthetic
 ```
+
+For GQA, add `--relation_type spatial` or `--relation_type agentic` to select which results to plot.
 
 ---
 

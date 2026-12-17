@@ -46,4 +46,8 @@ lightning_logs/
 # ── Environment ───────────────────────────────────────────────────────────────
 .env
 .venv/
-env/data/gqa/raw/
+env/
+
+# ── GQA images (download separately) ──────────────────────────────────────────
+data/gqa/images/
+data/gqa/raw/

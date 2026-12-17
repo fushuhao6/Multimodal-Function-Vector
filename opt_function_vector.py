@@ -2,7 +2,7 @@ import os
 import torch
 import pickle
 import argparse
-from utils.utils import set_seed
+from utils.utils import set_seed, get_result_root
 from utils.model_utils import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector
 from utils.opt_util import FunctionVectorModel, zero_shot_opt_with_fv_model
@@ -27,6 +27,7 @@ if __name__ == '__main__':
     parser.add_argument('--relation', type=str, default='above', help="Which relation")
     parser.add_argument('--submodel', type=str, default='language_model', help="Use either language_model or vision_model")
     parser.add_argument('--dataset', type=str, default='synthetic', help="Use either synthetic dataset or real image dataset")
+    parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--train_root', type=str, default='data/synthetic_spatial_relation_train', help="training data root for the dataset")
     parser.add_argument('--test_root', type=str, default='data/synthetic_spatial_relation_test', help="testing data root for the dataset")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
@@ -42,7 +43,7 @@ if __name__ == '__main__':
 
     model, tokenizer, model_config, image_processor, processor = load_model_and_tokenizer(model, device=device)
 
-    result_root = f'results/{model_name}/{args.dataset}'
+    result_root = get_result_root(model_name, args.dataset, args.relation_type)
     activation_save_path = f'{result_root}/activations/{model_name}_{args.submodel}_{args.num_context}context_task_conditioned_activations.pkl'
     indirect_effect_file = activation_save_path.replace('_task_conditioned_activations', '_indirect_effect')
 
@@ -52,7 +53,8 @@ if __name__ == '__main__':
     train_dataset = build_relation_dataset(
         args.dataset,
         data_root=args.train_root,
-        json_file=os.path.join(args.train_root, 'gqa_filtered_spatial_train.json'),
+        split='train',
+        relation_type=args.relation_type,
         num_context=0,
         model_config=model_config,
         seed=args.seed,
@@ -61,7 +63,8 @@ if __name__ == '__main__':
     test_dataset = build_relation_dataset(
         args.dataset,
         data_root=args.test_root,
-        json_file=os.path.join(args.test_root, 'gqa_filtered_spatial_test.json'),
+        split='test',
+        relation_type=args.relation_type,
         num_context=0,
         model_config=model_config,
         seed=args.seed,

@@ -3,7 +3,7 @@ import torch
 import argparse
 import pickle
 from tqdm import tqdm
-from utils.utils import (set_seed, get_answer_id, find_layer_id, stuff_activations)
+from utils.utils import (set_seed, get_answer_id, find_layer_id, stuff_activations, get_result_root)
 from utils.model_utils import load_model_and_tokenizer
 from utils.extract_utils import inference_model, get_task_conditioned_activation
 from utils.intervention_utils import replace_activation_w_avg
@@ -126,6 +126,7 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=str, default='flamingo', help="Which model to use")
     parser.add_argument('--submodel', type=str, default='language_model', help="Use either language_model or vision_model")
     parser.add_argument('--dataset', type=str, default='synthetic', help="Use either synthetic dataset or real image dataset")
+    parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_eval', help="data root for the dataset")
     parser.add_argument('--redo', action='store_true', default=False, help="Redo all the steps")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
@@ -140,7 +141,7 @@ if __name__ == '__main__':
 
     # Load data
     model_name = os.path.basename(args.model)
-    save_root = f'results/{model_name}/{args.dataset}'
+    save_root = get_result_root(model_name, args.dataset, args.relation_type)
     save_path = f'{save_root}/{model_name}_context_{args.num_context}_matched_list.pkl'
     activation_save_path = f'{save_root}/activations/{model_name}_{args.submodel}_{args.num_context}context_task_conditioned_activations.pkl'
     os.makedirs(f'{save_root}/activations', exist_ok=True)
@@ -148,7 +149,8 @@ if __name__ == '__main__':
     dataset = build_relation_dataset(
         args.dataset,
         data_root=args.data_root,
-        json_file=os.path.join(args.data_root, 'gqa_filtered_spatial_train.json'),
+        split='train',
+        relation_type=args.relation_type,
         num_context=args.num_context,
         model_config=model_config,
         seed=args.seed,
