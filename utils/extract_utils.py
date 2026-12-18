@@ -218,3 +218,86 @@ def compute_function_vector(mean_activations, mean_indirect_effect, model, submo
     function_vector = function_vector.reshape(1, model_resid_out_dim)
 
     return function_vector, top_heads
+
+
+# ---------------------------------------------------------------------------
+# Fast last-token inference for Qwen3-VL (prompt key/value caching)
+# ---------------------------------------------------------------------------
+# Interventions on the language model only touch the last token. Everything before the
+# last token is therefore identical across interventions on the same prompt, so the prompt
+# is run once with its attention keys/values cached, and each intervention only recomputes
+# the last token.
+
+@torch.no_grad()
+def qwen_prepare_last_token_state(model, processor, question):
+    """
+    Run the prompt once (all tokens except the last) and cache its attention keys/values.
+
+    Returns a state dict to pass to `qwen_last_token_logits`.
+    """
+    inputs = processor.apply_chat_template(
+        question,
+        tokenize=True,
+        add_generation_prompt=True,
+        return_dict=True,
+        return_tensors="pt"
+    ).to(model.device)
+    core = model.model
+
+    # Multimodal rotary position ids for the full prompt, shape (3, batch, n_tokens)
+    position_ids, _ = core.get_rope_index(
+        inputs["input_ids"],
+        image_grid_thw=inputs.get("image_grid_thw"),
+        video_grid_thw=inputs.get("video_grid_thw"),
+        attention_mask=inputs["attention_mask"],
+        mm_token_type_ids=inputs.get("mm_token_type_ids"),
+    )
+
+    prefix = dict(
+        input_ids=inputs["input_ids"][:, :-1],
+        attention_mask=inputs["attention_mask"][:, :-1],
+        position_ids=position_ids[:, :, :-1],
+        pixel_values=inputs.get("pixel_values"),
+        image_grid_thw=inputs.get("image_grid_thw"),
+        use_cache=True,
+    )
+    if inputs.get("mm_token_type_ids") is not None:
+        prefix["mm_token_type_ids"] = inputs["mm_token_type_ids"][:, :-1]
+    outputs = core(**prefix)
+    cache = outputs.cache
+    assert cache is not None and cache.get_seq_length() == inputs["input_ids"].shape[1] - 1
+
+    return {
+        "cache": cache,
+        "last_id": inputs["input_ids"][:, -1:],
+        "last_position_ids": position_ids[:, :, -1:],
+        "attention_mask": inputs["attention_mask"],
+    }
+
+
+@torch.no_grad()
+def qwen_last_token_logits(model, state, layers=[], edit_output=None):
+    """
+    Next-token logits for the prompt prepared by `qwen_prepare_last_token_state`, recomputing
+    only the last token. `layers` / `edit_output` are hooked exactly as in `inference_model`.
+
+    Returns logits of shape (batch, vocab_size).
+    """
+    cache = state["cache"]
+    prefix_len = cache.get_seq_length()
+    try:
+        with TraceDict(model, layers=layers, edit_output=edit_output):
+            outputs = model.model(
+                input_ids=state["last_id"],
+                position_ids=state["last_position_ids"],
+                attention_mask=state["attention_mask"],
+                cache=cache,
+                use_cache=True,
+            )
+        logits = model.lm_head(outputs.last_hidden_state[:, -1, :])
+    finally:
+        # the forward pass appended the last token to the cache; remove it again
+        extra = cache.get_seq_length() - prefix_len
+        if extra > 0:
+            cache.crop(-extra)
+    return logits

@@ -5,12 +5,18 @@ import pickle
 from tqdm import tqdm
 from utils.utils import (set_seed, get_answer_id, find_layer_id, stuff_activations, get_result_root)
 from utils.model_utils import load_model_and_tokenizer
-from utils.extract_utils import inference_model, get_task_conditioned_activation
+from utils.extract_utils import (inference_model, get_task_conditioned_activation,
+                                 qwen_prepare_last_token_state, qwen_last_token_logits)
 from utils.intervention_utils import replace_activation_w_avg
 from dataset import build_relation_dataset
 
 
-def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, model_config, image_processor, processor, submodel, start_layer=0, max_correct_per_relation=-1, verbose=False):
+def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, model_config, image_processor, processor, submodel, start_layer=0, max_correct_per_relation=-1, verbose=False, use_kv_cache=False):
+    if use_kv_cache:
+        # Patches only touch the last token, so the prompt is run once per example and each patch
+        # only recomputes the last token (see qwen_prepare_last_token_state).
+        assert 'qwen3' in model_config['name_or_path'].lower() and submodel == 'language_model', \
+            "--use_kv_cache is only supported for Qwen3-VL with --submodel language_model"
     indirect_effect_storage = {}
     clean_acc = {}
     intervention_acc = {}
@@ -39,10 +45,13 @@ def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, mode
             print(f"token_id_of_interest: {token_id_of_interest}")
 
         # Clean Run of Baseline:
-        outputs, _ = inference_model(model, tokenizer, model_config, images, question,
-                                     image_processor=image_processor, processor=processor)
-
-        clean_output = outputs.logits[:, -1, :].detach().cpu()
+        if use_kv_cache:
+            state = qwen_prepare_last_token_state(model, processor, question)
+            clean_output = qwen_last_token_logits(model, state).detach().cpu()
+        else:
+            outputs, _ = inference_model(model, tokenizer, model_config, images, question,
+                                         image_processor=image_processor, processor=processor)
+            clean_output = outputs.logits[:, -1, :].detach().cpu()
         clean_probs = torch.softmax(clean_output[0], dim=-1)
         clean_acc[relation] += float(torch.argmax(clean_probs) == token_id_of_interest)
 
@@ -69,16 +78,20 @@ def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, mode
                     submodel=submodel
                 )
 
-                outputs, _ = inference_model(model, tokenizer, model_config, images, question,
-                                             image_processor=image_processor, processor=processor, layers=head_hook_layer,
-                                             edit_output=intervention_fn)
+                if use_kv_cache:
+                    output = qwen_last_token_logits(model, state, layers=head_hook_layer,
+                                                    edit_output=intervention_fn).detach().cpu()
+                else:
+                    outputs, _ = inference_model(model, tokenizer, model_config, images, question,
+                                                 image_processor=image_processor, processor=processor, layers=head_hook_layer,
+                                                 edit_output=intervention_fn)
 
-                # Move the output logits to CPU and free GPU memory held by outputs
-                output = outputs.logits[:, -1, :].detach().cpu()  # batch_size x n_tokens x vocab_size, only want last token prediction
+                    # Move the output logits to CPU and free GPU memory held by outputs
+                    output = outputs.logits[:, -1, :].detach().cpu()  # batch_size x n_tokens x vocab_size, only want last token prediction
 
-                # Delete outputs and any other GPU tensors if no longer needed
-                del outputs
-                torch.cuda.empty_cache()
+                    # Delete outputs and any other GPU tensors if no longer needed
+                    del outputs
+                    torch.cuda.empty_cache()
 
                 # TRACK probs of tokens of interest
                 intervention_probs = torch.softmax(output, dim=-1)  # convert to probability distribution
@@ -102,7 +115,8 @@ def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, mode
 
                 # Optionally, delete any tensors not needed for the next iteration
                 del output, intervention_probs, selected_diff
-                torch.cuda.empty_cache()
+                if not use_kv_cache:
+                    torch.cuda.empty_cache()
         count[relation] += 1
 
     for rel in indirect_effect_storage.keys():
@@ -129,6 +143,7 @@ if __name__ == '__main__':
     parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_eval', help="data root for the dataset")
     parser.add_argument('--redo', action='store_true', default=False, help="Redo all the steps")
+    parser.add_argument('--use_kv_cache', action='store_true', default=False, help="Qwen3-VL only: run each prompt once and recompute only the last token for every head patch (much faster, same quantity)")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
 
     # Parse the arguments
@@ -183,7 +198,8 @@ if __name__ == '__main__':
     indirect_effect_storage, clean_acc, intervention_acc = get_indirect_effect_by_task(dataset, mean_activations, model,
                                                                                        tokenizer, model_config, image_processor,
                                                                                        processor, args.submodel, start_layer=args.start_layer,
-                                                                                       max_correct_per_relation=args.max_correct_per_relation, verbose=args.verbose)
+                                                                                       max_correct_per_relation=args.max_correct_per_relation, verbose=args.verbose,
+                                                                                       use_kv_cache=args.use_kv_cache)
 
     acc = {'clean': clean_acc, 'intervention': intervention_acc}
     with open(activation_save_path.replace('_task_conditioned_activations', '_acc'), 'wb') as f:
