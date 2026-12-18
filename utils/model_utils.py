@@ -141,6 +141,9 @@ def load_model_and_tokenizer(model_name: str, device='cuda'):
         tokenizer = AutoTokenizer.from_pretrained(model_name)
 
         model.eval()
+        # The model weights are never trained (only the function vector is), so freeze them.
+        # Otherwise every inference pass builds an autograd graph and uses ~2x the GPU memory.
+        model.requires_grad_(False)
 
         MODEL_CONFIG = {
             "name_or_path": model_name,

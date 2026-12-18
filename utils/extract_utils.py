@@ -148,7 +148,9 @@ def get_head_activations(model, model_config, images, question, tokenizer, image
     if submodel == 'perceiver':
         stack_filtered = stack_initial                          # (n_layers, n_heads, n_tokens, head_hidden_dim)
     else:
-        stack_filtered = stack_initial[:, :, -1, :]           # Last token, (n_layers, n_heads, head_hidden_dim)
+        # clone() so only the last token is kept; a plain slice is a view that keeps the
+        # full (n_layers, n_heads, n_tokens, head_hidden_dim) tensor alive for every stored example
+        stack_filtered = stack_initial[:, :, -1, :].clone()   # Last token, (n_layers, n_heads, head_hidden_dim)
     return stack_filtered, logits
 
 
