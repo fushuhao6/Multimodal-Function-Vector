@@ -6,7 +6,7 @@ import pandas as pd
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 from utils.utils import set_seed, get_result_root
-from utils.model_utils import load_model_and_tokenizer
+from models import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector
 from utils.opt_util import FunctionVectorModel, eval_zero_shot_fv
 from dataset import build_relation_dataset

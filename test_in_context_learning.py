@@ -3,7 +3,7 @@ import torch
 import argparse
 from tqdm import tqdm
 from utils.utils import (set_seed, get_answer_id)
-from utils.model_utils import load_model_and_tokenizer
+from models import load_model_and_tokenizer
 from utils.extract_utils import inference_model
 from dataset import build_relation_dataset
 from utils.eval_utils import compute_individual_token_rank

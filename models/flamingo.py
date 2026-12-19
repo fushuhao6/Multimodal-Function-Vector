@@ -1,35 +1,14 @@
+"""OpenFlamingo (https://github.com/mlfoundations/open_flamingo)."""
 import torch
-import numpy as np
-from transformers import AutoModelForCausalLM, AutoTokenizer, AutoModel, AutoProcessor
 from huggingface_hub import hf_hub_download
-from utils.utils import pick_attention_and_dtype
+from .base import ModelAdapter
 
 
-def load_model_and_tokenizer(model_name: str, device='cuda'):
-    """
-    Loads a huggingface model and its tokenizer
+class FlamingoAdapter(ModelAdapter):
+    name = "flamingo"
+    keywords = ("flamingo",)
 
-    Parameters:
-    model_name: huggingface name of the model to load (e.g. GPTJ: "EleutherAI/gpt-j-6B", or "EleutherAI/gpt-j-6b")
-    device: 'cuda' or 'cpu'
-
-    Returns:
-    model: huggingface model
-    tokenizer: huggingface tokenizer
-    MODEL_CONFIG: config variables w/ standardized names
-
-    """
-    assert model_name is not None
-    processor = None
-    image_processor = None
-    tokenizer = None
-    print("Loading: ", model_name)
-    min_pixels = 256 * 28 * 28
-    max_pixels = 256 * 28 * 28
-    attn_impl, dtype = pick_attention_and_dtype()
-    print(f"Using attn_implementation={attn_impl}, dtype={dtype}, cuda={torch.cuda.is_available()}")
-
-    if 'flamingo' in model_name:
+    def load(self, model_name, device='cuda'):
         from open_flamingo import create_model_and_transforms, Flamingo
         if '1b' in model_name:
             print("Loading mpt-1b-redpajama-200b-dolly")
@@ -105,6 +84,7 @@ def load_model_and_tokenizer(model_name: str, device='cuda'):
 
         MODEL_CONFIG = {
             "name_or_path": model_name,
+            "family": self.name,
             "language_model": language_config,
             "vision_model": {
                 "n_heads": model.vision_encoder.transformer.resblocks[0].attn.num_heads,
@@ -126,42 +106,75 @@ def load_model_and_tokenizer(model_name: str, device='cuda'):
             },
             "cross_attn": cross_attn_config,
         }
-    elif 'qwen' in model_name.lower():
-        from transformers import Qwen3VLForConditionalGeneration
-        model_name = "Qwen/Qwen3-VL-4B-Instruct"
-        model = Qwen3VLForConditionalGeneration.from_pretrained(
-            model_name,
-            dtype=dtype,
-            attn_implementation=attn_impl,
-            device_map="auto",
+        processor = None
+        return model, tokenizer, MODEL_CONFIG, image_processor, processor
+
+    def construct_question(self, obj_pairs, query_obj, images=None):
+        context_image_questions = [
+            f"<image>Q:{obj_pair[0]}. A:{obj_pair[1]}.<|endofchunk|>"
+            for image_id, obj_pair in enumerate(obj_pairs)
+        ]
+        context_images_text = '\n'.join(context_image_questions)
+
+        if len(obj_pairs) > 0:
+            context_images_text = context_images_text + '\n'
+        else:
+            context_images_text = ''
+
+        question = (
+            f"{context_images_text}<image>Q:{query_obj}. A:"
         )
-        resid_dim = model.config.text_config.num_attention_heads * model.config.text_config.head_dim
+        return question
 
-        processor = AutoProcessor.from_pretrained(model_name, min_pixels=min_pixels, max_pixels=max_pixels)
-        tokenizer = AutoTokenizer.from_pretrained(model_name)
+    def get_answer_id(self, query, answer, tokenizer, processor=None):
+        source = tokenizer(query, truncation=False, padding=False).input_ids
+        target = tokenizer(query + answer, truncation=False, padding=False).input_ids
+        assert len(source) < len(target) < tokenizer.model_max_length
+        answer_ids = target[len(source):]
+        return answer_ids
 
-        model.eval()
-        # The model weights are never trained (only the function vector is), so freeze them.
-        # Otherwise every inference pass builds an autograd graph and uses ~2x the GPU memory.
-        model.requires_grad_(False)
+    def construct_training_labels(self, question, answer, tokenizer, processor):
+        # question: string
+        messages_train = f"{question}{answer}"
 
-        MODEL_CONFIG = {
-            "name_or_path": model_name,
-            "language_model": {
-                "n_heads": model.config.text_config.num_attention_heads,
-                "n_layers": model.config.text_config.num_hidden_layers,
-                "resid_dim": resid_dim,
-                "resid_out_dim": model.config.text_config.hidden_size,
-                "attn_hook_names": [f'model.language_model.layers.{layer}.self_attn.o_proj' for layer in
-                                    range(model.config.text_config.num_hidden_layers)],
-                "layer_hook_names": [f'model.language_model.layers.{layer}' for layer in
-                                     range(model.config.text_config.num_hidden_layers)],
-                "attn_vis_hook_names": [f'model.language_model.layers.{layer}.self_attn.o_proj' for layer in
-                                        range(model.config.text_config.num_hidden_layers)],
-                "prepend_bos": False
-            },
-        }
-    else:
-        raise NotImplementedError("Still working to get this model available!")
+        tokenizer.padding_side = "left"
 
-    return model, tokenizer, MODEL_CONFIG, image_processor, processor
+        # Tokenize question alone to get split index
+        q_ids = tokenizer([question], return_tensors="pt")["input_ids"]
+        colon_index = q_ids.shape[1] - 1  # index of last token in question
+
+        # Tokenize question+answer for actual inputs
+        lang_x = tokenizer([messages_train], return_tensors="pt")
+        input_ids = lang_x["input_ids"]  # (1, L)
+
+        # Labels: ignore everywhere, keep only first answer token (colon_index + 1)
+        labels = torch.full_like(input_ids, -100)
+        labels[:, colon_index + 1] = input_ids[:, colon_index + 1]
+        return messages_train, labels, colon_index
+
+    def forward(self, call_model, tokenizer, images, question, image_processor=None, processor=None,
+                labels=None, use_cache=False, device=None):
+        from utils.utils import read_images_flamingo
+        tokenizer.padding_side = "left"
+
+        lang_x = tokenizer([question], return_tensors="pt")
+        if labels is None:
+            labels = lang_x["input_ids"].clone()
+        vision_x = read_images_flamingo(images, image_processor)
+
+        return call_model(
+            vision_x=vision_x.to(device),
+            lang_x=lang_x["input_ids"].to(device),
+            attention_mask=lang_x["attention_mask"].to(device),
+            labels=labels,
+            use_cache=use_cache,
+        )
+
+    def get_out_proj(self, model, model_config, submodel, layer):
+        if submodel == 'language_model':
+            return model.lang_encoder.gpt_neox.layers[layer].decoder_layer.attention.dense
+        elif submodel == 'cross_attn':
+            from utils.utils import find_layer_id
+            layer_id = find_layer_id(model_config[submodel]['attn_hook_names'][layer])[0]
+            return model.lang_encoder.gpt_neox.layers[layer_id].gated_cross_attn_layer.attn.to_out
+        raise NotImplementedError

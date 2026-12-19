@@ -3,7 +3,7 @@ import torch
 import pickle
 import argparse
 from utils.utils import set_seed, get_result_root
-from utils.model_utils import load_model_and_tokenizer
+from models import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector
 from utils.opt_util import FunctionVectorModel, zero_shot_opt_with_fv_model
 from dataset import build_relation_dataset

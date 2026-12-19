@@ -62,40 +62,17 @@ def read_images_flamingo(images, image_processor):
 def get_answer_id(query, answer, tokenizer, processor=None, model_config=None):
     """
     Parameters:
-    query (str): query as a string
+    query: the prompt, in the format of the model family (string or chat messages)
     answer (str): expected answer as a string
     tokenizer: huggingface tokenizer
 
     Returns:
     answer_ids (list): A list of the contextualized tokens of the answer
     """
-    if processor is None:
-        source = tokenizer(query, truncation=False, padding=False).input_ids
-        target = tokenizer(query + answer, truncation=False, padding=False).input_ids
-        assert len(source) < len(target) < tokenizer.model_max_length
-        answer_ids = target[len(source):]
-    else:
-        if "qwen3" in model_config['name_or_path'].lower():
-            inputs = processor.apply_chat_template(
-                query,
-                tokenize=True,
-                add_generation_prompt=True,  # stops right before assistant’s turn
-                return_tensors="pt"
-            )
-            # Tokenize full sequence with the answer appended
-            full_msgs = query + [
-                {"role": "assistant", "content": [{"type": "text", "text": answer}]}
-            ]
-            full = processor.apply_chat_template(
-                full_msgs,
-                tokenize=True,
-                add_generation_prompt=True,  # stops right before assistant’s turn
-                return_tensors="pt"
-            )
-            # Determine where the answer starts
-            answer_start = inputs.shape[1]
-            answer_ids = full[0, answer_start:]
-    return answer_ids
+    from models import adapter_for, get_adapter
+    # without a model config, fall back to plain-text tokenization (Flamingo-style prompts)
+    adapter = adapter_for(model_config) if model_config is not None else get_adapter('flamingo')
+    return adapter.get_answer_id(query, answer, tokenizer, processor)
 
 
 def construct_training_labels(question, answer, model_config, tokenizer, processor, device=None):
@@ -105,90 +82,25 @@ def construct_training_labels(question, answer, model_config, tokenizer, process
     Parameters
     ----------
     question : str or list[dict]
-        - For Flamingo: plain text string (your old format).
-        - For LLaVA/Qwen/Gemma: chat-style messages list compatible with processor.apply_chat_template.
+        The prompt in the format of the model family (plain text or chat-style messages).
     answer : str
         Ground-truth answer text.
     model_config : dict
-        Must contain 'name_or_path'.
-    tokenizer : PreTrainedTokenizer
-        For Flamingo branch.
-    processor : Any
-        For LLaVA/Qwen/Gemma branch (has apply_chat_template).
+        MODEL_CONFIG returned by `load_model_and_tokenizer`.
     device : torch.device or str, optional
-        If given, returned tensors will be moved to this device.
+        If given, the labels will be moved to this device.
 
     Returns
     -------
-    inputs : dict
-        Dict with at least "input_ids" (and others like attention_mask, pixel_values for VLMs).
+    messages_train : the prompt with the answer appended
     labels : torch.LongTensor
-        Same shape as input_ids, with -100 everywhere except the first answer token.
+        Same shape as the input ids, with -100 everywhere except the first answer token.
+    colon_index : int
+        Index of the last prompt token.
     """
-    name = model_config["name_or_path"].lower()
-
-    # -------------------------
-    # Flamingo-style models
-    # -------------------------
-    if "flamingo" in name:
-        # question: string
-        messages_train = f"{question}{answer}"
-
-        tokenizer.padding_side = "left"
-
-        # Tokenize question alone to get split index
-        q_ids = tokenizer([question], return_tensors="pt")["input_ids"]
-        colon_index = q_ids.shape[1] - 1  # index of last token in question
-
-        # Tokenize question+answer for actual inputs
-        lang_x = tokenizer([messages_train], return_tensors="pt")
-        input_ids = lang_x["input_ids"]  # (1, L)
-
-        # Labels: ignore everywhere, keep only first answer token (colon_index + 1)
-        labels = torch.full_like(input_ids, -100)
-        labels[:, colon_index + 1] = input_ids[:, colon_index + 1]
-
-    # -------------------------
-    # Chat-style VLMs (Qwen)
-    # -------------------------
-    elif any(keyword in name for keyword in ("qwen")):
-        prompt_inputs = processor.apply_chat_template(
-            question,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-        prompt_len = prompt_inputs["input_ids"].shape[1]  # first answer token index
-        colon_index = prompt_len - 1
-
-        messages_train = question + [
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": answer,
-                    }
-                ],
-            }
-        ]
-
-        train_inputs = processor.apply_chat_template(
-            messages_train,
-            tokenize=True,
-            add_generation_prompt=False,  # full convo with answer
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-        input_ids = train_inputs["input_ids"]
-
-        # 3) Labels: loss only on the first answer token
-        labels = torch.full_like(input_ids, -100)
-        labels[:, prompt_len] = input_ids[:, prompt_len]
-    else:
-        raise ValueError(f"Unsupported model type for name_or_path={model_config['name_or_path']}")
+    from models import adapter_for
+    messages_train, labels, colon_index = adapter_for(model_config).construct_training_labels(
+        question, answer, tokenizer, processor)
 
     if device is not None:
         labels = labels.to(device)

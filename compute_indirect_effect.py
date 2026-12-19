@@ -4,9 +4,9 @@ import argparse
 import pickle
 from tqdm import tqdm
 from utils.utils import (set_seed, get_answer_id, find_layer_id, stuff_activations, get_result_root)
-from utils.model_utils import load_model_and_tokenizer
-from utils.extract_utils import (inference_model, get_task_conditioned_activation,
-                                 qwen_prepare_last_token_state, qwen_last_token_logits)
+from models import load_model_and_tokenizer
+from utils.extract_utils import (inference_model, get_task_conditioned_activation, supports_last_token_cache,
+                                 prepare_last_token_state, last_token_logits)
 from utils.intervention_utils import replace_activation_w_avg
 from dataset import build_relation_dataset
 
@@ -14,9 +14,9 @@ from dataset import build_relation_dataset
 def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, model_config, image_processor, processor, submodel, start_layer=0, max_correct_per_relation=-1, verbose=False, use_kv_cache=False):
     if use_kv_cache:
         # Patches only touch the last token, so the prompt is run once per example and each patch
-        # only recomputes the last token (see qwen_prepare_last_token_state).
-        assert 'qwen3' in model_config['name_or_path'].lower() and submodel == 'language_model', \
-            "--use_kv_cache is only supported for Qwen3-VL with --submodel language_model"
+        # only recomputes the last token (see prepare_last_token_state).
+        assert supports_last_token_cache(model_config) and submodel == 'language_model', \
+            "--use_kv_cache needs a model family that implements last-token caching, with --submodel language_model"
     indirect_effect_storage = {}
     clean_acc = {}
     intervention_acc = {}
@@ -46,8 +46,8 @@ def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, mode
 
         # Clean Run of Baseline:
         if use_kv_cache:
-            state = qwen_prepare_last_token_state(model, processor, question)
-            clean_output = qwen_last_token_logits(model, state).detach().cpu()
+            state = prepare_last_token_state(model, model_config, processor, question)
+            clean_output = last_token_logits(model, model_config, state).detach().cpu()
         else:
             outputs, _ = inference_model(model, tokenizer, model_config, images, question,
                                          image_processor=image_processor, processor=processor)
@@ -79,8 +79,8 @@ def get_indirect_effect_by_task(dataset, avg_activations, model, tokenizer, mode
                 )
 
                 if use_kv_cache:
-                    output = qwen_last_token_logits(model, state, layers=head_hook_layer,
-                                                    edit_output=intervention_fn).detach().cpu()
+                    output = last_token_logits(model, model_config, state, layers=head_hook_layer,
+                                               edit_output=intervention_fn).detach().cpu()
                 else:
                     outputs, _ = inference_model(model, tokenizer, model_config, images, question,
                                                  image_processor=image_processor, processor=processor, layers=head_hook_layer,
@@ -143,7 +143,7 @@ if __name__ == '__main__':
     parser.add_argument('--relation_type', type=str, default='spatial', help="GQA relation type: spatial or agentic (subfolder of the GQA data root)")
     parser.add_argument('--data_root', type=str, default='data/synthetic_spatial_relation_eval', help="data root for the dataset")
     parser.add_argument('--redo', action='store_true', default=False, help="Redo all the steps")
-    parser.add_argument('--use_kv_cache', action='store_true', default=False, help="Qwen3-VL only: run each prompt once and recompute only the last token for every head patch (much faster, same quantity)")
+    parser.add_argument('--use_kv_cache', action='store_true', default=False, help="Run each prompt once and recompute only the last token for every head patch (much faster, same quantity). Supported for Qwen3-VL")
     parser.add_argument('--verbose', action='store_true', default=False, help="Output auxillary information")
 
     # Parse the arguments

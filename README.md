@@ -117,15 +117,27 @@ GQA results are stored per relation type, in `results/<MODEL_NAME>/gqa/<relation
 
 ## 3. Adding a New Model
 
-To support a new model, make the following changes:
+Everything that differs between model families lives in one adapter class per family, in `models/`. The scripts and the functions in `utils/` and `dataset/` are family-independent and dispatch to the adapter.
 
-1. Register the model in `utils/model_utils.py` → `load_model_and_tokenizer`.
-2. Define how to construct prompts for the model in `dataset/utils.py` → `construct_question`.
-3. Implement the model's forward pass in `utils/extract_utils.py` → `inference_model`.
-4. Add answer token extraction logic in `utils/utils.py` → `get_answer_id`.
-5. Handle swapped activations for the model in `utils/intervention_utils.py` → `rep_act`.
-6. Register the model's output projection layer in `utils/extract_utils.py` → `compute_function_vector`.
-7. *(For fine-tuning)* Add training example construction in `utils/utils.py` → `construct_training_labels`.
+| File | Contents |
+|------|----------|
+| `models/base.py` | `ModelAdapter`: the interface every family implements |
+| `models/chat_vlm.py` | `ChatTemplateVLMAdapter`: shared prompt, answer-token and forward-pass logic for Hugging Face models that use `processor.apply_chat_template` |
+| `models/qwen3_vl.py` | Qwen3-VL |
+| `models/internvl.py` | InternVL3 / InternVL3.5 (`-HF` checkpoints), e.g. `--model InternVL3_5-8B-HF`. Used without a system prompt and with one 448×448 view per image; `--use_kv_cache` is not implemented for it yet |
+| `models/flamingo.py` | OpenFlamingo |
+| `models/__init__.py` | `load_model_and_tokenizer` and the registry that maps `--model` to an adapter |
+
+To support a new model family:
+
+1. Create `models/<family>.py` with a subclass of `ChatTemplateVLMAdapter` (for chat-template models) or of `ModelAdapter`.
+2. Implement `load`: load the model and processors and return the `MODEL_CONFIG` described in `models/base.py` (number of layers and heads, and the names of each layer's attention output projection and decoder layer modules). Freeze the weights with `model.requires_grad_(False)`.
+3. Implement `get_out_proj`: return the attention output projection module of a layer.
+4. Override the prompt and forward methods (`construct_question`, `get_answer_id`, `construct_training_labels`, `forward`) only if the family differs from the chat-template defaults.
+5. *(Optional)* Implement `prepare_last_token_state` and `last_token_logits` and set `supports_last_token_cache = True` to enable `--use_kv_cache` in `compute_indirect_effect.py`.
+6. Register the adapter in `models/__init__.py` with the keywords that select it from `--model`.
+
+Then check that the model can do the task in context with `test_in_context_learning.py` (Section 4.0) before running the pipeline.
 
 ---
 
@@ -156,6 +168,8 @@ python compute_indirect_effect.py \
   --dataset synthetic \
   --data_root data/synthetic_spatial_relation_eval
 ```
+
+For Qwen3-VL, add `--use_kv_cache` to run each prompt once and recompute only the last token for every head patch. It computes the same quantity and is about 14x faster on five-image prompts.
 
 *(Optional)* Visualize the results as a heatmap:
 

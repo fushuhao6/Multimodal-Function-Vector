@@ -3,7 +3,8 @@ import torch
 import numpy as np
 from baukit import TraceDict
 from tqdm import tqdm
-from utils.utils import get_answer_id, find_layer_id, read_images_flamingo
+from utils.utils import get_answer_id
+from models import adapter_for
 from utils.eval_utils import compute_individual_token_rank
 
 
@@ -75,60 +76,11 @@ def inference_model(model, tokenizer, model_config, images, question, image_proc
     with TraceDict(model, layers=layers, retain_input=retain_input,
                    retain_output=retain_output, retain_grad=retain_grad,
                    edit_output=edit_output) as activations_td:
-
-        # -----------------------------------------------------------
-        # Flamingo
-        # -----------------------------------------------------------
-        if "flamingo" in model_config['name_or_path'].lower():
-            tokenizer.padding_side = "left"
-
-            lang_x = tokenizer([question], return_tensors="pt")
-            if labels is None:
-                labels = lang_x["input_ids"].clone()
-            vision_x = read_images_flamingo(images, image_processor)
-
-            outputs = call_model(
-                vision_x=vision_x.to(device),
-                lang_x=lang_x["input_ids"].to(device),
-                attention_mask=lang_x["attention_mask"].to(device),
-                labels=labels,
-                use_cache=use_cache,
-            )
-
-        # -----------------------------------------------------------
-        # Qwen3
-        # -----------------------------------------------------------
-        elif "qwen3" in model_config["name_or_path"].lower():
-            if labels is None:
-                # INFERENCE: question is the usual chat (no assistant answer),
-                inputs = processor.apply_chat_template(
-                    question,
-                    tokenize=True,
-                    add_generation_prompt=True,
-                    return_dict=True,
-                    return_tensors="pt"
-                ).to(device)
-                labels = inputs.input_ids.clone()
-            else:
-                # TRAINING: question is messages_train from construct_training_labels
-                inputs = processor.apply_chat_template(
-                    question,
-                    tokenize=True,
-                    add_generation_prompt=False,
-                    return_dict=True,
-                    return_tensors="pt"
-                )
-                inputs = inputs.to(device)
-
-            outputs = call_model(
-                **inputs,
-                labels=labels,
-                return_dict=True,
-                use_cache=use_cache,
-            )
-
-        else:
-            raise ValueError(f"Unrecognized model: {model_config['name_or_path']}")
+        outputs = adapter_for(model_config).forward(
+            call_model, tokenizer, images, question,
+            image_processor=image_processor, processor=processor,
+            labels=labels, use_cache=use_cache, device=device,
+        )
 
     return outputs, activations_td
 
@@ -192,21 +144,7 @@ def compute_function_vector(mean_activations, mean_indirect_effect, model, submo
     function_vector = torch.zeros((1, 1, model_resid_out_dim)).to(device)
 
     for L, H, _ in top_heads:
-        if 'flamingo' in model_config['name_or_path'].lower():
-            if submodel == 'language_model':
-                out_proj = model.lang_encoder.gpt_neox.layers[L].decoder_layer.attention.dense
-            elif submodel == 'cross_attn':
-                layer_id = find_layer_id(model_config[submodel]['attn_hook_names'][L])[0]
-                out_proj = model.lang_encoder.gpt_neox.layers[layer_id].gated_cross_attn_layer.attn.to_out
-            else:
-                raise NotImplementedError
-        elif 'qwen' in model_config['name_or_path'].lower():
-            if submodel == 'language_model':
-                out_proj = model.model.language_model.layers[L].self_attn.o_proj
-            else:
-                raise NotImplementedError
-        else:
-            raise NotImplementedError
+        out_proj = adapter_for(model_config).get_out_proj(model, model_config, submodel, L)
 
         x = torch.zeros(model_resid_dim)
         x[H * model_head_dim:(H + 1) * model_head_dim] = mean_activations[L, H]
@@ -220,84 +158,33 @@ def compute_function_vector(mean_activations, mean_indirect_effect, model, submo
     return function_vector, top_heads
 
 
+
 # ---------------------------------------------------------------------------
-# Fast last-token inference for Qwen3-VL (prompt key/value caching)
+# Fast last-token inference (prompt key/value caching)
 # ---------------------------------------------------------------------------
 # Interventions on the language model only touch the last token. Everything before the
 # last token is therefore identical across interventions on the same prompt, so the prompt
 # is run once with its attention keys/values cached, and each intervention only recomputes
-# the last token.
+# the last token. Implemented per model family in `models/`.
 
-@torch.no_grad()
-def qwen_prepare_last_token_state(model, processor, question):
+def supports_last_token_cache(model_config):
+    return adapter_for(model_config).supports_last_token_cache
+
+
+def prepare_last_token_state(model, model_config, processor, question):
     """
     Run the prompt once (all tokens except the last) and cache its attention keys/values.
 
-    Returns a state dict to pass to `qwen_last_token_logits`.
+    Returns a state to pass to `last_token_logits`.
     """
-    inputs = processor.apply_chat_template(
-        question,
-        tokenize=True,
-        add_generation_prompt=True,
-        return_dict=True,
-        return_tensors="pt"
-    ).to(model.device)
-    core = model.model
-
-    # Multimodal rotary position ids for the full prompt, shape (3, batch, n_tokens)
-    position_ids, _ = core.get_rope_index(
-        inputs["input_ids"],
-        image_grid_thw=inputs.get("image_grid_thw"),
-        video_grid_thw=inputs.get("video_grid_thw"),
-        attention_mask=inputs["attention_mask"],
-        mm_token_type_ids=inputs.get("mm_token_type_ids"),
-    )
-
-    prefix = dict(
-        input_ids=inputs["input_ids"][:, :-1],
-        attention_mask=inputs["attention_mask"][:, :-1],
-        position_ids=position_ids[:, :, :-1],
-        pixel_values=inputs.get("pixel_values"),
-        image_grid_thw=inputs.get("image_grid_thw"),
-        use_cache=True,
-    )
-    if inputs.get("mm_token_type_ids") is not None:
-        prefix["mm_token_type_ids"] = inputs["mm_token_type_ids"][:, :-1]
-    outputs = core(**prefix)
-    cache = outputs.cache
-    assert cache is not None and cache.get_seq_length() == inputs["input_ids"].shape[1] - 1
-
-    return {
-        "cache": cache,
-        "last_id": inputs["input_ids"][:, -1:],
-        "last_position_ids": position_ids[:, :, -1:],
-        "attention_mask": inputs["attention_mask"],
-    }
+    return adapter_for(model_config).prepare_last_token_state(model, processor, question)
 
 
-@torch.no_grad()
-def qwen_last_token_logits(model, state, layers=[], edit_output=None):
+def last_token_logits(model, model_config, state, layers=[], edit_output=None):
     """
-    Next-token logits for the prompt prepared by `qwen_prepare_last_token_state`, recomputing
+    Next-token logits for the prompt prepared by `prepare_last_token_state`, recomputing
     only the last token. `layers` / `edit_output` are hooked exactly as in `inference_model`.
 
     Returns logits of shape (batch, vocab_size).
     """
-    cache = state["cache"]
-    prefix_len = cache.get_seq_length()
-    try:
-        with TraceDict(model, layers=layers, edit_output=edit_output):
-            outputs = model.model(
-                input_ids=state["last_id"],
-                position_ids=state["last_position_ids"],
-                attention_mask=state["attention_mask"],
-                cache=cache,
-                use_cache=True,
-            )
-        logits = model.lm_head(outputs.last_hidden_state[:, -1, :])
-    finally:
-        # the forward pass appended the last token to the cache; remove it again
-        extra = cache.get_seq_length() - prefix_len
-        if extra > 0:
-            cache.crop(-extra)
-    return logits
+    return adapter_for(model_config).last_token_logits(model, state, layers=layers, edit_output=edit_output)

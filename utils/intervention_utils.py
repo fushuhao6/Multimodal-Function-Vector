@@ -3,6 +3,7 @@ import torch
 import re
 import torch.nn.functional as F
 from utils.utils import find_layer_id, read_images_flamingo
+from models import adapter_for
 
 
 def get_module(model, name):
@@ -74,18 +75,7 @@ def replace_activation_w_avg(layer_head_pairs, avg_activations, model, model_con
 
             inputs = inputs.view(*original_shape)
             proj_module = get_module(model, layer_name)
-            out_proj = proj_module.weight
-
-            name = model_config['name_or_path'].lower()
-            if any(keyword in name for keyword in ("flamingo", "qwen")):
-                inputs = inputs.squeeze()
-                if inputs.ndim < 2:
-                    inputs = inputs.unsqueeze(0)
-                out_proj_bias = proj_module.bias
-                if out_proj_bias is None:
-                    new_output = torch.matmul(inputs, out_proj.T)
-                else:
-                    new_output = torch.addmm(out_proj_bias, inputs, out_proj.T)
+            new_output = adapter_for(model_config).patched_output(proj_module, inputs)
             return new_output
         else:
             return output

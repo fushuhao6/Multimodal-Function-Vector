@@ -6,7 +6,7 @@ import numpy as np
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 from utils.utils import set_seed, get_answer_id, find_layer_id, get_result_root
-from utils.model_utils import load_model_and_tokenizer
+from models import load_model_and_tokenizer
 from utils.extract_utils import compute_function_vector, inference_model
 from utils.intervention_utils import add_function_vector
 from utils.eval_utils import compute_individual_token_rank, decode_to_vocab
